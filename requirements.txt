@@ -1,0 +1,9 @@
+streamlit
+tensorflow-cpu
+pandas
+numpy
+matplotlib
+scikit-learn
+joblib
+plotly
+pytz
