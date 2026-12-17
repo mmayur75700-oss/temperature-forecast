@@ -1,3 +1,4 @@
+%%writefile app.py
 import os
 import time
 import numpy as np
@@ -5,7 +6,8 @@ import pandas as pd
 import joblib
 import streamlit as st
 import plotly.graph_objects as go
-from datetime import datetime, timedelta, timezone
+import tensorflow as tf
+from datetime import datetime, timedelta
 from tensorflow.keras.models import load_model
 
 try:
@@ -21,22 +23,22 @@ except ImportError:
 # COUNTRY / TIMEZONE CONFIGURATION
 # ---------------------------------------------------------
 COUNTRIES = {
-    "🇮🇳 India (IST · UTC+5:30)":              {"tz": "Asia/Kolkata",      "abbr": "IST"},
-    "🇩🇪 Germany (CET/CEST · UTC+1/+2)":       {"tz": "Europe/Berlin",     "abbr": "CET"},
-    "🇺🇸 USA – New York (EST/EDT · UTC-5/-4)": {"tz": "America/New_York",  "abbr": "EST"},
-    "🇺🇸 USA – Los Angeles (PST/PDT · UTC-8/-7)": {"tz": "America/Los_Angeles", "abbr": "PST"},
-    "🇬🇧 United Kingdom (GMT/BST · UTC+0/+1)": {"tz": "Europe/London",     "abbr": "GMT"},
-    "🇯🇵 Japan (JST · UTC+9)":                 {"tz": "Asia/Tokyo",        "abbr": "JST"},
-    "🇦🇪 UAE – Dubai (GST · UTC+4)":           {"tz": "Asia/Dubai",        "abbr": "GST"},
-    "🇸🇬 Singapore (SGT · UTC+8)":             {"tz": "Asia/Singapore",    "abbr": "SGT"},
-    "🇦🇺 Australia – Sydney (AEST/AEDT · UTC+10/+11)": {"tz": "Australia/Sydney", "abbr": "AEST"},
-    "🇨🇦 Canada – Toronto (EST/EDT · UTC-5/-4)": {"tz": "America/Toronto", "abbr": "EST"},
-    "🇫🇷 France (CET/CEST · UTC+1/+2)":        {"tz": "Europe/Paris",      "abbr": "CET"},
-    "🇧🇷 Brazil – São Paulo (BRT · UTC-3)":    {"tz": "America/Sao_Paulo", "abbr": "BRT"},
+    "🇮🇳 India (IST · UTC+5:30)":                  {"tz": "Asia/Kolkata",        "abbr": "IST"},
+    "🇩🇪 Germany (CET/CEST · UTC+1/+2)":           {"tz": "Europe/Berlin",       "abbr": "CET"},
+    "🇺🇸 USA – New York (EST/EDT · UTC-5/-4)":     {"tz": "America/New_York",    "abbr": "EST"},
+    "🇺🇸 USA – Los Angeles (PST/PDT · UTC-8/-7)":  {"tz": "America/Los_Angeles", "abbr": "PST"},
+    "🇬🇧 United Kingdom (GMT/BST · UTC+0/+1)":     {"tz": "Europe/London",       "abbr": "GMT"},
+    "🇯🇵 Japan (JST · UTC+9)":                     {"tz": "Asia/Tokyo",          "abbr": "JST"},
+    "🇦🇪 UAE – Dubai (GST · UTC+4)":               {"tz": "Asia/Dubai",          "abbr": "GST"},
+    "🇸🇬 Singapore (SGT · UTC+8)":                 {"tz": "Asia/Singapore",      "abbr": "SGT"},
+    "🇦🇺 Australia – Sydney (AEST · UTC+10/+11)":  {"tz": "Australia/Sydney",    "abbr": "AEST"},
+    "🇨🇦 Canada – Toronto (EST/EDT · UTC-5/-4)":   {"tz": "America/Toronto",     "abbr": "EST"},
+    "🇫🇷 France (CET/CEST · UTC+1/+2)":            {"tz": "Europe/Paris",        "abbr": "CET"},
+    "🇧🇷 Brazil – São Paulo (BRT · UTC-3)":        {"tz": "America/Sao_Paulo",   "abbr": "BRT"},
 }
 
 # ---------------------------------------------------------
-# PAGE CONFIG
+# PAGE CONFIG & CSS
 # ---------------------------------------------------------
 st.set_page_config(
     page_title="Temperature Forecasting | RNN-LSTM",
@@ -45,9 +47,6 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# ---------------------------------------------------------
-# CUSTOM CSS
-# ---------------------------------------------------------
 st.markdown("""
 <style>
     .stApp {
@@ -103,11 +102,6 @@ st.markdown("""
         border-radius: 14px;
         padding: 1rem 1.15rem;
         box-shadow: 0 4px 18px rgba(0,0,0,0.25);
-        transition: transform 0.15s ease, border-color 0.15s ease;
-    }
-    .kpi-card:hover {
-        border-color: rgba(96,165,250,0.5);
-        transform: translateY(-2px);
     }
     .kpi-label {
         font-size: 0.72rem;
@@ -148,10 +142,6 @@ st.markdown("""
         font-size: 1rem !important;
         box-shadow: 0 6px 24px rgba(37, 99, 235, 0.4);
     }
-    div.stButton > button[kind="primary"]:hover {
-        transform: translateY(-1px);
-        box-shadow: 0 10px 28px rgba(14, 165, 233, 0.55);
-    }
     .stTabs [data-baseweb="tab-list"] {
         gap: 8px;
         background: rgba(17,24,39,0.7);
@@ -188,13 +178,34 @@ def load_hourly_dataset():
         os.path.join(os.path.expanduser("~"), ".keras", "datasets",
                      "jena_climate_2009_2016_extracted", "jena_climate_2009_2016.csv")
     ]
+    csv_path = None
     for path in candidates:
         if os.path.exists(path):
-            df = pd.read_csv(path)
-            df = df[5::6].copy()
-            df["Date Time"] = pd.to_datetime(df["Date Time"], format="%d.%m.%Y %H:%M:%S")
-            df.set_index("Date Time", inplace=True)
-            return df["T (degC)"].values, df.index
+            csv_path = path
+            break
+
+    # Auto-download fallback (important for Streamlit Cloud)
+    if csv_path is None:
+        try:
+            zip_path = tf.keras.utils.get_file(
+                origin="https://storage.googleapis.com/tensorflow/tf-keras-datasets/jena_climate_2009_2016.csv.zip",
+                fname="jena_climate_2009_2016.csv.zip",
+                extract=True
+            )
+            extracted, _ = os.path.splitext(zip_path)
+            if os.path.isdir(extracted):
+                csv_path = os.path.join(extracted, "jena_climate_2009_2016.csv")
+            else:
+                csv_path = extracted
+        except Exception:
+            return None, None
+
+    if csv_path and os.path.exists(csv_path):
+        df = pd.read_csv(csv_path)
+        df = df[5::6].copy()
+        df["Date Time"] = pd.to_datetime(df["Date Time"], format="%d.%m.%Y %H:%M:%S")
+        df.set_index("Date Time", inplace=True)
+        return df["T (degC)"].values, df.index
     return None, None
 
 @st.cache_data
@@ -224,7 +235,7 @@ metrics = load_saved_metrics()
 WINDOW_SIZE = 24
 
 # ---------------------------------------------------------
-# COUNTRY & TIMEZONE SELECTION IN HERO / TOP BAR
+# COUNTRY / TIMEZONE SELECTION
 # ---------------------------------------------------------
 selected_country_label = st.selectbox(
     "🌍 Select Country / Timezone for Forecast Timings",
@@ -233,11 +244,14 @@ selected_country_label = st.selectbox(
 )
 country_cfg = COUNTRIES[selected_country_label]
 tz = get_tz(country_cfg["tz"])
-tz_abbr = datetime.now(tz).strftime("%Z") or country_cfg["abbr"]
 now_country = datetime.now(tz)
+tz_abbr = now_country.strftime("%Z") or country_cfg["abbr"]
+
+# Safe default so base_end_time is NEVER None
+base_end_time = now_country.replace(minute=0, second=0, microsecond=0)
 
 # ---------------------------------------------------------
-# HERO HEADER WITH LIVE COUNTRY TIMESTAMP
+# HERO HEADER
 # ---------------------------------------------------------
 st.markdown(f"""
 <div class="hero-wrap">
@@ -270,7 +284,7 @@ with k5:
 st.markdown("<br>", unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# INTERACTIVE CONFIGURATION PANEL
+# CONFIGURATION PANEL
 # ---------------------------------------------------------
 st.markdown("### 🎛️ Forecast Configuration")
 
@@ -305,7 +319,7 @@ with ctrl3:
 input_window = None
 actual_future = None
 show_ground_truth = False
-base_end_time = None  # timestamp of the last observed hour in the input window
+hist_end_ts = now_country
 
 with ctrl4:
     if preset == "Test Sample (Compare with Actuals)" and temp_series is not None:
@@ -324,7 +338,8 @@ with ctrl4:
     elif preset == "Latest 24h (End of Dataset)" and temp_series is not None:
         input_window = temp_series[-WINDOW_SIZE:]
         hist_end_ts = dataset_index[-1]
-        st.info(f"Using last 24 hourly records of dataset. Historical end: `{hist_end_ts}`")
+        st.info(f"Using last 24 hourly records. Historical end: `{hist_end_ts}`")
+
     elif preset == "Winter Cold Window" and temp_series is not None:
         min_idx = int(np.argmin(temp_series[WINDOW_SIZE:-48])) + WINDOW_SIZE
         input_window = temp_series[min_idx : min_idx + WINDOW_SIZE]
@@ -332,6 +347,7 @@ with ctrl4:
         hist_end_ts = dataset_index[min_idx + WINDOW_SIZE - 1]
         show_ground_truth = True
         st.info(f"Cold winter window ending `{hist_end_ts}` (Jena local).")
+
     elif preset == "Summer Warm Window" and temp_series is not None:
         max_idx_t = int(np.argmax(temp_series[WINDOW_SIZE:-48])) + WINDOW_SIZE
         input_window = temp_series[max_idx_t : max_idx_t + WINDOW_SIZE]
@@ -339,25 +355,28 @@ with ctrl4:
         hist_end_ts = dataset_index[max_idx_t + WINDOW_SIZE - 1]
         show_ground_truth = True
         st.info(f"Warm summer window ending `{hist_end_ts}` (Jena local).")
-    else:
-        hist_end_ts = datetime.now(tz)
 
-# Handle timing anchor
-if input_window is not None:
-    if preset == "Custom Manual Input":
-        # Base end time is current hour in selected country's timezone
-        base_end_time = datetime.now(tz).replace(minute=0, second=0, microsecond=0)
-    else:
-        if timing_mode == "Live Today (Country TZ)":
-            # Anchor the end of input window to current hour in selected country
-            base_end_time = datetime.now(tz).replace(minute=0, second=0, microsecond=0)
+# ---------------------------------------------------------
+# TIMING ANCHOR (ALWAYS SET)
+# ---------------------------------------------------------
+if preset == "Custom Manual Input":
+    base_end_time = datetime.now(tz).replace(minute=0, second=0, microsecond=0)
+elif timing_mode == "Live Today (Country TZ)":
+    base_end_time = datetime.now(tz).replace(minute=0, second=0, microsecond=0)
+else:
+    try:
+        jena_tz = get_tz("Europe/Berlin")
+        if hasattr(jena_tz, "localize"):
+            aware_jena = jena_tz.localize(hist_end_ts)
         else:
-            # Convert Jena historical timestamp (Europe/Berlin) into selected country timezone
-            jena_tz = get_tz("Europe/Berlin")
-            aware_jena = jena_tz.localize(hist_end_ts) if hasattr(jena_tz, "localize") else hist_end_ts.replace(tzinfo=jena_tz)
-            base_end_time = aware_jena.astimezone(tz)
+            aware_jena = hist_end_ts.replace(tzinfo=jena_tz)
+        base_end_time = aware_jena.astimezone(tz)
+    except Exception:
+        base_end_time = datetime.now(tz).replace(minute=0, second=0, microsecond=0)
 
-# Manual input box
+# ---------------------------------------------------------
+# MANUAL INPUT BOX (FIXED: base_end_time IS NEVER NONE)
+# ---------------------------------------------------------
 if preset == "Custom Manual Input":
     default_vals = "-2.1,-2.3,-2.5,-2.8,-3.0,-3.2,-3.1,-2.9,-2.5,-2.0,-1.4,-0.8,-0.2,0.3,0.7,1.0,1.2,1.4,1.1,0.8,0.4,-0.1,-0.5,-0.9"
     raw = st.text_area(
@@ -375,7 +394,7 @@ if preset == "Custom Manual Input":
         st.error("Invalid numbers. Please use comma-separated decimals.")
 
 # ---------------------------------------------------------
-# ANALYZE BUTTON + TIMING PREVIEW
+# ANALYZE BUTTON
 # ---------------------------------------------------------
 btn_col1, btn_col2 = st.columns([1, 3.2])
 with btn_col1:
@@ -385,8 +404,9 @@ with btn_col1:
         use_container_width=True,
         disabled=(not model_loaded or input_window is None)
     )
+
 with btn_col2:
-    if input_window is not None and base_end_time is not None:
+    if input_window is not None:
         start_t = base_end_time - timedelta(hours=WINDOW_SIZE - 1)
         end_t = base_end_time + timedelta(hours=horizon)
         st.caption(
@@ -395,7 +415,7 @@ with btn_col2:
         )
 
 # ---------------------------------------------------------
-# RUN FORECAST ON BUTTON CLICK
+# RUN FORECAST
 # ---------------------------------------------------------
 if analyze_clicked and model_loaded and input_window is not None:
     t0 = time.perf_counter()
@@ -413,7 +433,6 @@ if analyze_clicked and model_loaded and input_window is not None:
         forecast_c = scaler.inverse_transform(np.array(preds_scaled).reshape(-1, 1)).flatten()
     elapsed_s = time.perf_counter() - t0
 
-    # Build timestamps in selected country TZ
     past_times = [base_end_time - timedelta(hours=WINDOW_SIZE - 1 - i) for i in range(WINDOW_SIZE)]
     future_times = [base_end_time + timedelta(hours=h) for h in range(1, horizon + 1)]
 
@@ -434,7 +453,7 @@ if analyze_clicked and model_loaded and input_window is not None:
     }
 
 # ---------------------------------------------------------
-# RESULTS OR EMPTY STATE
+# RESULTS / EMPTY STATE
 # ---------------------------------------------------------
 if "analysis" not in st.session_state:
     st.markdown("""
@@ -510,7 +529,6 @@ else:
     with tab_chart:
         fig = go.Figure()
 
-        # Past observed with real country-local timestamps
         fig.add_trace(go.Scatter(
             x=past_times, y=win,
             mode="lines+markers",
@@ -520,7 +538,6 @@ else:
             hovertemplate="%{x|%d %b %Y, %H:%M}<br>Observed: %{y:.2f} °C<extra></extra>"
         ))
 
-        # Future forecast with real country-local timestamps
         fig.add_trace(go.Scatter(
             x=future_times, y=fc,
             mode="lines+markers",
@@ -540,7 +557,6 @@ else:
                 hovertemplate="%{x|%d %b %Y, %H:%M}<br>Actual: %{y:.2f} °C<extra></extra>"
             ))
 
-        # Divider at "Now / Last Observed"
         fig.add_vline(x=past_times[-1], line_width=1.5, line_dash="solid", line_color="#64748b")
         fig.add_annotation(
             x=past_times[-1], y=1.07, xref="x", yref="paper",
@@ -568,7 +584,6 @@ else:
 
         st.plotly_chart(fig, use_container_width=True)
 
-        # Timestamped table
         out_df = pd.DataFrame({
             "Date & Time": [dt.strftime("%d %b %Y, %H:%M") + f" {res_tz_abbr}" for dt in future_times],
             "Hour Ahead": [f"+{hr}h" for hr in range(1, h + 1)],
